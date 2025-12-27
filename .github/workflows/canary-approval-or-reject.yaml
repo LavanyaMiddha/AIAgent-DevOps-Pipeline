@@ -1,0 +1,67 @@
+name: Canary Approval/Reject
+
+on:
+  workflow_call:
+    inputs:
+      deploy_result:
+        description: "Result of the staging and canary deployment job"
+        required: true
+        type: string
+
+jobs:
+  promote_or_reject:
+    runs-on: prod-deploy-runner
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine decision
+        id: decision
+        run: |
+          if [ "${{ inputs.deploy_result }}" = "success" ]; then
+            echo "decision=promote" >> $GITHUB_OUTPUT
+          else
+            echo "decision=reject" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Print decision
+        run: echo "Decision is ${{ steps.decision.outputs.decision }}"
+
+      - name: Create .env file from GitHub Secrets
+        run: |
+          rm -f ./backend/.env
+          echo "OPENAI_API_KEY=${{ secrets.API_KEY }}" >> ./backend/.env
+          echo "PORT=3000" >> ./backend/.env
+
+          rm -f ./frontend/.env
+          echo "REACT_APP_API_URL=http://${{ secrets.STABLE_HOST_IP_DEPLOY }}:3000" >> ./frontend/.env
+
+      - name: Create dynamic inventory
+        run: |
+          cp ./ansible/hosts.yaml ./ansible/hosts_dynamic.yaml
+          sed -i '' "s/{{ STABLE_IP }}/${{ secrets.STABLE_HOST_IP_DEPLOY }}/g" ./ansible/hosts_dynamic.yaml
+          sed -i '' "s/{{ CANARY_IP }}/${{ secrets.CANARY_HOST_IP_DEPLOY }}/g" ./ansible/hosts_dynamic.yaml
+          sed -i '' "s/{{ ROUTER_IP }}/${{ secrets.ROUTER_HOST_IP_DEPLOY }}/g" ./ansible/hosts_dynamic.yaml
+
+      - name: Setup Python + Ansible
+        run: |
+          python3 -m pip install --upgrade pip
+          pip3 install ansible==12.0.0
+          ANSIBLE_GALAXY_IGNORE_CERTS=1 ansible-galaxy collection install community.docker ansible.posix
+
+      - name: Update router traffic via Ansible
+        run: |
+          if [ "${{ steps.decision.outputs.decision }}" = "success" ]; then
+            echo "Promoting canary to 100% traffic"
+            ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook \
+              -i ./ansible/hosts_dynamic.yaml \
+              ./ansible/router_traffic.yaml \
+              --extra-vars "stable_weight=0 canary_weight=100"
+          else
+            echo "Rejecting canary, returning traffic to stable"
+            ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook \
+              -i ./ansible/hosts_dynamic.yaml \
+              ./ansible/router_traffic.yaml \
+              --extra-vars "stable_weight=100 canary_weight=0"
+          fi

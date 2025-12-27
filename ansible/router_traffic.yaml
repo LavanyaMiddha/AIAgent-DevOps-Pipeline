@@ -1,0 +1,58 @@
+---
+- name: Configure router host traffic split
+  hosts: router_host
+  become: yes
+
+  vars:
+    nginx_conf_path: /etc/nginx/sites-available/app.conf
+    stable_ip: "{{ hostvars['vm1-stable'].ansible_host }}"
+    canary_ip: "{{ hostvars['vm2-canary'].ansible_host }}"
+
+  tasks:
+    - name: Ensure NGINX is installed
+      ansible.builtin.package:
+        name: nginx
+        state: present
+        update_cache: yes
+
+    - name: Install iptables-persistent (first-time only)
+      ansible.builtin.apt:
+        name: iptables-persistent
+        state: present
+        update_cache: yes
+
+    - name: Open TCP Port 81 for public traffic
+      ansible.builtin.command: /usr/sbin/iptables -I INPUT -p tcp --dport 81 -j ACCEPT
+      register: iptables_81
+      changed_when: iptables_81.rc != 0
+
+    - name: Open TCP Port 3000 for backend metrics
+      ansible.builtin.command: /usr/sbin/iptables -I INPUT -p tcp --dport 3000 -j ACCEPT
+      register: iptables_3000
+      changed_when: iptables_3000.rc != 0
+
+    - name: Save iptables rules
+      ansible.builtin.command: netfilter-persistent save
+
+    - name: Apply NGINX traffic split config
+      ansible.builtin.template:
+        src: ./templates/nginx_traffic_split.conf.j2
+        dest: "{{ nginx_conf_path }}"
+        mode: '0644'
+      vars:
+        stable_weight: "{{ stable_weight }}"
+        canary_weight: "{{ canary_weight }}"
+
+    - name: Ensure config symlink exists
+      ansible.builtin.file:
+        src: "{{ nginx_conf_path }}"
+        dest: /etc/nginx/sites-enabled/app.conf
+        state: link
+
+    - name: Test NGINX configuration syntax
+      ansible.builtin.command: nginx -t
+
+    - name: Reload NGINX to apply new routing
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded

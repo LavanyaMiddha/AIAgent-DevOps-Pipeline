@@ -1,0 +1,46 @@
+name: Deploy Pre-Production
+
+on:
+  workflow_call:
+
+jobs:
+  deploy:
+    runs-on: prod-deploy-runner
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create .env file from GitHub Secrets
+        run: |
+          rm -f ./backend/.env
+          echo "OPENAI_API_KEY=${{ secrets.API_KEY }}" >> ./backend/.env
+          echo "PORT=3000" >> ./backend/.env
+          rm -f ./frontend/.env
+          echo "REACT_APP_API_URL=http://${{ secrets.STABLE_HOST_IP_DEPLOY }}:3000" >> ./frontend/.env
+
+      - name: Create dynamic inventory
+        run: |
+          cp ./ansible/hosts.yaml ./ansible/hosts_dynamic.yaml
+
+          sed -i '' "s/{{ STABLE_IP }}/${{ secrets.STABLE_HOST_IP_DEPLOY }}/g" ./ansible/hosts_dynamic.yaml
+          sed -i '' "s/{{ CANARY_IP }}/${{ secrets.CANARY_HOST_IP_DEPLOY }}/g" ./ansible/hosts_dynamic.yaml
+          sed -i '' "s/{{ ROUTER_IP }}/${{ secrets.ROUTER_HOST_IP_DEPLOY }}/g" ./ansible/hosts_dynamic.yaml
+
+          echo "===== DYNAMIC INVENTORY GENERATED ====="
+          cat ./ansible/hosts_dynamic.yaml
+
+      - name: Setup Python + Ansible
+        run: |
+          python3 -m pip install --upgrade pip
+          pip3 install ansible==12.0.0
+          ANSIBLE_GALAXY_IGNORE_CERTS=1 ansible-galaxy collection install community.docker ansible.posix
+
+      - name: Run Pre-Production Ansible Playbook
+        run: |
+          echo "Running Ansible playbook..."
+          ANSIBLE_HOST_KEY_CHECKING=False \
+          ansible-playbook \
+            -i ./ansible/hosts_dynamic.yaml \
+            ./ansible/pre-production-server.yaml \
+            --extra-vars "app_image_tag=stable"

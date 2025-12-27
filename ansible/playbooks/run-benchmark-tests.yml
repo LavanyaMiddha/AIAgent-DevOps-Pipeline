@@ -1,0 +1,64 @@
+---
+- name: Run benchmark tests on provisioned server
+  hosts: test_servers
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    app_dir: /tmp/aiagent-benchmark-test
+    github_repo_url: "git@github.ncsu.edu:{{ github_repository | default('user/repo') }}.git"
+    ssh_key_path: "{{ ssh_private_key_path | default('/root/.ssh/id_ed25519') }}"
+    
+  tasks:
+    - name: Verify server connectivity
+      ping:
+      
+    - name: Clean up previous test directory
+      file:
+        path: "{{ app_dir }}"
+        state: absent
+        
+    - name: Create fresh test directory
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: '0755'
+        
+    - name: Add NCSU GitHub to known hosts
+      shell: ssh-keyscan -H github.ncsu.edu >> /root/.ssh/known_hosts
+      
+    - name: Configure git to use SSH key
+      shell: |
+        export GIT_SSH_COMMAND="ssh -i {{ ssh_key_path }} -o StrictHostKeyChecking=no"
+        git ls-remote {{ github_repo_url }}
+        
+    - name: Clone repository
+      git:
+        repo: "{{ github_repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ github_branch }}"
+        force: yes
+        key_file: "{{ ssh_key_path }}"
+      register: git_result
+      failed_when: git_result.failed
+        
+    - name: Build benchmark test container
+      shell: |
+        docker run --rm \
+          -e APP_URL="{{ app_url }}" \
+          -e OPENAI_API_KEY="{{ openai_api_key | default(lookup('env', 'OPENAI_API_KEY')) }}" \
+          -v {{ app_dir }}:/app \
+          -w /app \
+          python:3.11-slim \
+          bash -c "pip install pytest httpx pytest-asyncio && python -m pytest tests/test_benchmarks.py -v -s" 
+      register: benchmark_test_result
+      failed_when: benchmark_test_result.rc != 0
+        
+    - name: Display benchmark test results
+      debug:
+        var: benchmark_test_result.stdout_lines
+        
+    - name: Clean up test directory
+      file:
+        path: "{{ app_dir }}"
+        state: absent

@@ -1,0 +1,8 @@
+[stable_host]
+vm1-stable ansible_host={{ STABLE_IP }} ansible_user=skancha5 ansible_python_interpreter=/usr/bin/python3
+
+[router_host]
+vm3-router ansible_host={{ ROUTER_IP }} ansible_user=skancha5 ansible_python_interpreter=/usr/bin/python3
+
+[canary_host]
+vm2-canary ansible_host={{ CANARY_IP }} ansible_user=skancha5 ansible_python_interpreter=/usr/bin/python3

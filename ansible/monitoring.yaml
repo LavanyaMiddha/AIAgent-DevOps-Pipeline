@@ -1,0 +1,124 @@
+- name: Deploy Prometheus and Grafana on monitoring host
+  hosts: router_host
+  become: yes
+  vars:
+    network_name: app_network  # Use the same network as the app
+    prometheus_config: "/tmp/prometheus.yml"
+    grafana_provisioning: "/tmp/grafana/provisioning"
+    grafana_dashboards: "/tmp/grafana/dashboards"
+    stable_ip: "{{ hostvars['vm1-stable'].ansible_host }}"
+    backend_metrics_port: 3000
+    monitoring_host_ip: "{{ hostvars['vm3-router'].ansible_host }}"
+    prometheus_port: 9090
+    grafana_port: 3001
+  tasks:
+
+    - name: Ensure Docker is installed
+      ansible.builtin.package:
+        name: docker.io
+        state: present
+        update_cache: yes
+
+    - name: Ensure Docker network exists
+      community.docker.docker_network:
+        name: "{{ network_name }}"
+
+    - name: Stop and remove existing Prometheus container
+      community.docker.docker_container:
+        name: prometheus
+        state: absent
+      ignore_errors: yes
+
+    - name: Stop and remove existing Grafana container
+      community.docker.docker_container:
+        name: grafana
+        state: absent
+      ignore_errors: yes
+
+    - name: Ensure Grafana provisioning and dashboards directories exist on remote host
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ grafana_provisioning }}"
+        - "{{ grafana_dashboards }}"
+
+    - name: Copy Grafana provisioning files to remote host
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../grafana/provisioning/"
+        dest: "{{ grafana_provisioning }}/"
+        mode: '0644'
+        remote_src: no
+
+    - name: Copy Grafana dashboards to remote host
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../grafana/dashboards/"
+        dest: "{{ grafana_dashboards }}/"
+        mode: '0644'
+        remote_src: no
+
+    - name: Generate Prometheus configuration with stable IP
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/prometheus.yml.j2"
+        dest: "{{ prometheus_config }}"
+        mode: '0644'
+      vars:
+        backend_targets:
+          - "{{ stable_ip }}:{{ backend_metrics_port }}"
+
+    - name: 1. Install iptables-persistent package to save firewall rules
+      ansible.builtin.apt:
+        name: iptables-persistent
+        state: present
+        update_cache: yes
+      # Skips if already installed
+
+    - name: Ensure TCP port 9090 is allowed in iptables
+      ansible.builtin.command: >
+        /usr/sbin/iptables -C INPUT -p tcp --dport 9090 -j ACCEPT
+      register: iptables_result_9090
+      failed_when: false
+      changed_when: false
+
+    - name: Add iptables rule if missing
+      ansible.builtin.command: >
+        /usr/sbin/iptables -I INPUT -p tcp --dport 9090 -j ACCEPT
+      when: iptables_result_9090.rc != 0
+
+    - name: 3. Save the running iptables rules permanently
+      ansible.builtin.command: netfilter-persistent save
+
+    - name: Start Prometheus container
+      community.docker.docker_container:
+        name: prometheus
+        image: prom/prometheus:latest
+        state: started
+        restart_policy: unless-stopped
+        ports:
+          - "{{ prometheus_port }}:9090"
+        volumes:
+          - "{{ prometheus_config }}:/etc/prometheus/prometheus.yml:ro"
+        # network_mode: host
+        networks:
+          - name: "{{ network_name }}"
+
+    # - name: Wait for Prometheus to be up
+    #   ansible.builtin.wait_for:
+    #     host: "{{ monitoring_host_ip }}"
+    #     port: "{{ prometheus_port }}"
+    #     timeout: 100
+
+    - name: Start Grafana container
+      community.docker.docker_container:
+        name: grafana
+        image: grafana/grafana:latest
+        state: started
+        restart_policy: unless-stopped
+        ports:
+          - "{{ grafana_port }}:3000"
+        volumes:
+          - "{{ grafana_provisioning }}:/etc/grafana/provisioning:ro"
+          - "{{ grafana_dashboards }}:/var/lib/grafana/dashboards:ro"
+        networks:
+          - name: "{{ network_name }}"

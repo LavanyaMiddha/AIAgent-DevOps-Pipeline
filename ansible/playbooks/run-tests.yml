@@ -1,0 +1,88 @@
+---
+- name: Run tests on provisioned server
+  hosts: test_servers
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    app_dir: /tmp/aiagent-test
+    github_repo_url: "git@github.ncsu.edu:{{ github_repository | default('user/repo') }}.git"
+    ssh_key_path: "{{ ssh_private_key_path | default('/root/.ssh/id_ed25519') }}"
+    
+  tasks:
+    - name: Verify server connectivity
+      ping:
+      
+    - name: Clean up previous test directory
+      file:
+        path: "{{ app_dir }}"
+        state: absent
+        
+    - name: Create fresh test directory
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: '0755'
+        
+    - name: Add NCSU GitHub to known hosts
+      shell: ssh-keyscan -H github.ncsu.edu >> /root/.ssh/known_hosts
+      
+    - name: Configure git to use SSH key
+      shell: |
+        export GIT_SSH_COMMAND="ssh -i {{ ssh_key_path }} -o StrictHostKeyChecking=no"
+        git ls-remote {{ github_repo_url }}
+        
+    - name: Clone repository
+      git:
+        repo: "{{ github_repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ github_branch }}"
+        force: yes
+        key_file: "{{ ssh_key_path }}"
+      register: git_result
+      failed_when: git_result.failed
+        
+    - name: Create environment file for tests
+      copy:
+        content: |
+          OPENAI_API_KEY={{ openai_api_key | default(lookup('env', 'OPENAI_API_KEY')) }}
+          PORT=3000
+          NODE_ENV=test
+        dest: "{{ app_dir }}/backend/.env"
+        
+    - name: Build backend test container
+      command: docker build -f backend/Dockerfile.test -t backend-test .
+      args:
+        chdir: "{{ app_dir }}"
+      register: backend_build_result
+      failed_when: backend_build_result.rc != 0
+        
+    - name: Run backend tests in Docker
+      command: docker run --rm backend-test
+      args:
+        chdir: "{{ app_dir }}"
+      register: backend_test_result
+      failed_when: backend_test_result.rc != 0
+        
+    - name: Build frontend test container
+      command: docker build -f frontend/Dockerfile --target build -t frontend-test frontend/
+      args:
+        chdir: "{{ app_dir }}"
+      register: frontend_build_result
+      failed_when: frontend_build_result.rc != 0
+        
+    - name: Run frontend tests in Docker
+      command: docker run --rm frontend-test npm test -- --coverage --watchAll=false
+      args:
+        chdir: "{{ app_dir }}"
+      register: frontend_test_result
+      failed_when: frontend_test_result.rc != 0
+        
+    - name: Clean up test containers
+      command: "{{ item }}"
+      loop:
+        - "docker rmi backend-test frontend-test || true"
+        - "docker system prune -f || true"
+      args:
+        chdir: "{{ app_dir }}"
+      ignore_errors: yes

@@ -1,0 +1,58 @@
+name: Benchmarking Tests
+
+on:
+  workflow_call:
+
+jobs:
+  benchmark:
+    name: Performance Benchmark Tests
+    runs-on: Global
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup SSH key and known hosts
+        run: |
+          echo "=== SSH SETUP DEBUG ==="
+          SSH_DIR="/tmp/fresh_ssh"
+          echo "Creating fresh SSH directory: $SSH_DIR"
+          rm -rf $SSH_DIR ~/.ssh
+          mkdir -p $SSH_DIR
+          chmod 700 $SSH_DIR
+          
+          echo "Writing SSH key..."
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > $SSH_DIR/id_ed25519
+          chmod 600 $SSH_DIR/id_ed25519
+          
+          echo "Getting server host key..."
+          ssh-keyscan -H ${{ secrets.SERVER_IP }} > $SSH_DIR/known_hosts
+          chmod 644 $SSH_DIR/known_hosts
+          
+          # Also create in ~/.ssh for consistency
+          mkdir -p ~/.ssh
+          cp $SSH_DIR/* ~/.ssh/
+          chmod 700 ~/.ssh
+          
+          echo "SSH setup complete"
+
+      - name: Update Ansible inventory with server IP
+        run: |
+          SERVER_IP="${{ secrets.SERVER_IP }}"
+          sed -i "s|ansible_host: .*|ansible_host: ${SERVER_IP}|" ansible/inventory/hosts.yml
+
+      - name: Build Ansible Docker container
+        run: |
+          docker build --no-cache -t ansible-runner ansible/
+
+      - name: Run benchmark tests on remote server
+        run: |
+          docker run --rm \
+            -e SSH_PRIVATE_KEY="${{ secrets.SSH_PRIVATE_KEY }}" \
+            -e SERVER_IP="${{ secrets.SERVER_IP }}" \
+            -e OPENAI_API_KEY="${{ secrets.OPENAI_API_KEY }}" \
+            -e GITHUB_REPOSITORY="${{ github.repository }}" \
+            -e GITHUB_BRANCH="${{ github.head_ref }}" \
+            -e CANARY_HOST_IP_DEPLOY="${{ secrets.CANARY_HOST_IP_DEPLOY }}" \
+            ansible-runner \
+            bash -c "echo 'Setting up SSH key...' && echo \"\$SSH_PRIVATE_KEY\" > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519 && ssh-keyscan -H \$SERVER_IP > /root/.ssh/known_hosts && chmod 644 /root/.ssh/known_hosts && ansible-playbook -i inventory/hosts.yml playbooks/run-benchmark-tests.yml -e github_repository='${{ github.repository }}' -e github_branch='${{ github.head_ref }}' -e openai_api_key='${{ secrets.OPENAI_API_KEY }}' -e app_url='http://${{ secrets.CANARY_HOST_IP_DEPLOY }}:81'"

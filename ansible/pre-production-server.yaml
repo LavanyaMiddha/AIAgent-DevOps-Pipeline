@@ -1,0 +1,183 @@
+- name: Deploy application pre-production
+  hosts: stable_host
+  become: yes
+
+  tasks: 
+# 1. INSTALL RSYNC FIRST (FIX)
+    - name: Install rsync on target
+      ansible.builtin.package:
+        name: rsync
+        state: present
+        update_cache: yes
+      become: yes
+
+    # 2. INSTALL DOCKER
+    - name: Ensure Docker is installed
+      ansible.builtin.package:
+        name: docker.io
+        state: present
+        update_cache: yes
+
+    - name: Copy backend application source code directory
+      ansible.builtin.copy:
+        src: "../backend/"
+        dest: /tmp/app_backend/
+        mode: '0755'
+    
+    - name: Copy frontend source code
+      ansible.posix.synchronize:
+        src: "../frontend/"
+        dest: /tmp/app_source_frontend/
+        mode: push
+    
+    - name: Stop and remove existing backend container
+      community.docker.docker_container:
+        name: my-python-app_stable
+        state: absent
+      ignore_errors: yes
+    
+    - name: Remove old backend image to force clean rebuild
+      community.docker.docker_image:
+        name: my-python-app
+        tag: "{{ app_image_tag }}"
+        state: absent
+        force_absent: yes
+
+    - name: Build backend docker image for initial version
+      community.docker.docker_image:
+        name: my-python-app
+        tag: "{{ app_image_tag }}"
+        source: build
+        build:
+          path: /tmp/app_backend/
+          dockerfile: Dockerfile
+          pull: no
+
+    - name: Ensure Docker network exists
+      community.docker.docker_network:
+        name: app_network
+
+    - name: Start the backend container
+      community.docker.docker_container:
+        name: my-python-app_stable
+        image: my-python-app:{{ app_image_tag }}
+        state: started
+        restart_policy: always
+        ports:
+          - "3000:3000"
+        networks:
+          - name: app_network
+
+    - name: Stop and remove existing frontend container
+      community.docker.docker_container:
+        name: llm-frontend_stable
+        state: absent
+      ignore_errors: yes
+    
+    - name: Remove old frontend image to force clean rebuild
+      community.docker.docker_image:
+        name: llm-frontend
+        tag: "{{ app_image_tag }}"
+        state: absent
+        force_absent: yes
+    
+    - name: Build frontend docker image
+      community.docker.docker_image:
+        name: llm-frontend
+        tag: "{{ app_image_tag }}"
+        source: build
+        build:
+          path: /tmp/app_source_frontend/
+          dockerfile: Dockerfile
+          pull: no
+        state: present
+    
+    - name: Stop and remove existing canary frontend container
+      community.docker.docker_container:
+        name: llm-frontend_stable
+        state: absent
+      ignore_errors: yes
+
+    - name: Start the frontend container
+      community.docker.docker_container:
+        name: llm-frontend_stable
+        image: llm-frontend:{{ app_image_tag }}
+        state: started
+        restart_policy: unless-stopped
+        ports:
+          - "81:80"
+        env:
+          backend_api_host: "my-python-app_stable:3000"
+        networks:
+          - name: app_network
+    
+    - name: Clean up the copied backend source code
+      ansible.builtin.file:
+        path: /tmp/app_backend/
+        state: absent
+    
+    - name: Clean up the copied frontend source code
+      ansible.builtin.file:
+        path: /tmp/app_source_frontend/
+        state: absent
+    
+- name: Configure router host for 100% traffic
+  hosts: router_host
+  become: yes
+
+  vars:
+    nginx_conf_path: /etc/nginx/sites-available/app.conf
+    stable_ip: "{{ hostvars['vm1-stable'].ansible_host }}"
+    canary_ip: "{{ hostvars['vm2-canary'].ansible_host }}"
+  
+  tasks:
+    - name: Ensure NGINX is installed
+      ansible.builtin.package:
+        name: nginx
+        state: present
+        update_cache: yes
+    
+    - name: 1. Install iptables-persistent package to save firewall rules
+      ansible.builtin.apt:
+        name: iptables-persistent
+        state: present
+        update_cache: yes
+      # Skips if already installed
+    
+    - name: 2. Open TCP Port 81 for inbound public traffic via iptables
+      # -C checks if the rule exists. If it doesn't, we insert it with -I.
+      ansible.builtin.command: /usr/sbin/iptables -I INPUT -p tcp --dport 81 -j ACCEPT
+      register: iptables_result
+      changed_when: iptables_result.rc != 0
+      # Ignores error if rule already exists.
+
+    - name: 2b. Open TCP Port 3000 for backend metrics
+      ansible.builtin.command: /usr/sbin/iptables -I INPUT -p tcp --dport 3000 -j ACCEPT
+      register: iptables_result_3000
+      changed_when: iptables_result_3000.rc != 0
+
+    - name: 3. Save the running iptables rules permanently
+      ansible.builtin.command: netfilter-persistent save
+
+    - name: Set 100% traffic to stable host
+      ansible.builtin.template:
+        src: ./templates/nginx_traffic_split.conf.j2
+        dest: "{{ nginx_conf_path }}"
+        mode: '0644'
+      vars:
+        stable_weight: 100
+        canary_weight: 0
+    
+    - name: 5. Create symlink from sites-available to sites-enabled (if not already done)
+      ansible.builtin.file:
+        src: "{{ nginx_conf_path }}"
+        dest: /etc/nginx/sites-enabled/app.conf
+        state: link
+
+    - name: 6. Test NGINX configuration syntax
+      ansible.builtin.command: nginx -t
+
+    - name: Reload nginx to apply configuration
+      ansible.builtin.service:
+        name: nginx
+        state: restarted

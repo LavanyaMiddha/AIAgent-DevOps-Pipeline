@@ -1,0 +1,89 @@
+name: Test Suite
+
+on:
+  workflow_call:
+
+jobs:
+  ansible-provision-and-test:
+    name: Provision Server and Run All Tests Remotely
+    runs-on: Global
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache buster and environment info
+        run: |
+          echo "=== WORKFLOW DEBUG INFO ==="
+          echo "Workflow run at: $(date)"
+          echo "Commit: ${{ github.sha }}"
+          echo "Branch: ${{ github.ref }}"
+          echo "Working directory: $(pwd)"
+          echo "User: $(whoami)"
+          echo "=== GIT STATUS ==="
+          git log -1 --oneline
+          echo "=== CURRENT INVENTORY FILE ==="
+          cat ansible/inventory/hosts.yml
+
+      - name: Setup SSH key and known hosts
+        run: |
+          echo "=== SSH SETUP DEBUG ==="
+          echo "Starting SSH setup..."
+          
+          # Use a completely fresh directory to avoid caching issues
+          SSH_DIR="/tmp/fresh_ssh"
+          echo "Creating fresh SSH directory: $SSH_DIR"
+          rm -rf $SSH_DIR ~/.ssh
+          mkdir -p $SSH_DIR
+          chmod 700 $SSH_DIR
+          
+          echo "Writing SSH key..."
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > $SSH_DIR/id_ed25519
+          echo "SSH key written, size: $(wc -c < $SSH_DIR/id_ed25519) bytes"
+          chmod 600 $SSH_DIR/id_ed25519
+          
+          echo "Getting server host key..."
+          ssh-keyscan -H ${{ secrets.SERVER_IP }} > $SSH_DIR/known_hosts
+          chmod 644 $SSH_DIR/known_hosts
+          
+          # Also create in ~/.ssh for consistency
+          mkdir -p ~/.ssh
+          cp $SSH_DIR/* ~/.ssh/
+          chmod 700 ~/.ssh
+          
+          echo "Fresh SSH directory contents:"
+          ls -la $SSH_DIR/
+          echo "Home SSH directory contents:"
+          ls -la ~/.ssh/
+          echo "=== SSH SETUP COMPLETE ==="
+
+      - name: Update Ansible inventory with server IP
+        run: |
+          sed -i "s/ansible_host: .*/ansible_host: ${{ secrets.SERVER_IP }}/" ansible/inventory/hosts.yml
+
+      - name: Build Ansible Docker container
+        run: |
+          docker build --no-cache -t ansible-runner ansible/
+
+      - name: Provision test server
+        run: |
+          echo "=== PASSING SSH KEY VIA ENV ==="
+          
+          docker run --rm \
+            -e SSH_PRIVATE_KEY="${{ secrets.SSH_PRIVATE_KEY }}" \
+            -e SERVER_IP="${{ secrets.SERVER_IP }}" \
+            ansible-runner \
+            bash -c "echo 'Setting up SSH key from environment...' && echo \"\$SSH_PRIVATE_KEY\" > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519 && echo 'Getting server host key...' && ssh-keyscan -H \$SERVER_IP > /root/.ssh/known_hosts && chmod 644 /root/.ssh/known_hosts && echo 'SSH setup complete. Contents:' && ls -la /root/.ssh/ && echo 'Running Ansible provisioning...' && ansible-playbook -i inventory/hosts.yml playbooks/provision-server.yml"
+
+      - name: Run tests on remote server
+        run: |
+          docker run --rm \
+            -e SSH_PRIVATE_KEY="${{ secrets.SSH_PRIVATE_KEY }}" \
+            -e SERVER_IP="${{ secrets.SERVER_IP }}" \
+            -e OPENAI_API_KEY="${{ secrets.OPENAI_API_KEY }}" \
+            -e GITHUB_REPOSITORY="${{ github.repository }}" \
+            -e GITHUB_BRANCH="${{ github.head_ref }}" \
+            ansible-runner \
+            bash -c "echo 'Setting up SSH key from environment...' && echo \"\$SSH_PRIVATE_KEY\" > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519 && ssh-keyscan -H \$SERVER_IP > /root/.ssh/known_hosts && chmod 644 /root/.ssh/known_hosts && echo 'SSH setup complete' && ansible-playbook -i inventory/hosts.yml playbooks/run-tests.yml -e github_repository='${{ github.repository }}' -e github_branch='${{ github.head_ref }}' -e openai_api_key='${{ secrets.OPENAI_API_KEY }}'"
+
+

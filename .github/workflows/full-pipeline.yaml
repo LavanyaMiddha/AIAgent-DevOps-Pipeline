@@ -1,0 +1,37 @@
+name: Full Pipeline
+
+on:
+  pull_request:
+    branches: ['**']
+
+jobs:
+  lint:
+    uses: ./.github/workflows/linter.yaml
+    secrets: inherit
+
+  test_suite:
+    needs: lint
+    uses: ./.github/workflows/test-suite.yaml
+    secrets: inherit
+  
+  deploy_canary:
+    needs: test_suite
+    uses: ./.github/workflows/canary-deployment.yaml
+    secrets: inherit
+  
+  staging_tests:
+    needs: deploy_canary
+    uses: ./.github/workflows/benchmark-workflow.yaml
+    secrets: inherit
+
+  deploy_monitoring:
+    needs: staging_tests
+    uses: ./.github/workflows/monitoring-deployment.yaml
+    secrets: inherit
+
+  canary_approval:
+    needs: deploy_monitoring
+    uses: ./.github/workflows/canary-approval-or-reject.yaml
+    with:
+      deploy_result: ${{ needs.deploy_canary.result }}
+    secrets: inherit

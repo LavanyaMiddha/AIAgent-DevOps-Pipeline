@@ -1,0 +1,137 @@
+- name: Deploy application to Canary host
+  hosts: canary_host
+  become: yes
+
+  tasks: 
+    - name: Create a shared Docker network for app containers
+      community.docker.docker_network:
+        name: "app_network"
+        state: present
+    
+    - name: Copy backend application source code directory
+      ansible.builtin.copy:
+        src: "../backend/"
+        dest: /tmp/app_canary_backend/
+        mode: '0755'
+    
+    - name: Copy frontend source code
+      ansible.posix.synchronize:
+        src: "../frontend/"
+        dest: /tmp/app_source_canary_frontend/
+        mode: push
+
+    - name: Remove old backend container if exists
+      community.docker.docker_container:
+        name: my-python-app_canary
+        state: absent
+        force_kill: yes
+      ignore_errors: yes
+
+    - name: Remove old backend image to force rebuild
+      community.docker.docker_image:
+        name: my-python-app-canary
+        tag: "{{ app_image_tag }}"
+        state: absent
+      ignore_errors: yes
+  
+    - name: Build backend docker image for canary version
+      community.docker.docker_image:
+        name: my-python-app-canary
+        tag: "{{ app_image_tag }}"
+        source: build
+        build:
+          path: /tmp/app_canary_backend/
+          dockerfile: Dockerfile
+          pull: no
+
+    - name: Start the backend container
+      community.docker.docker_container:
+        name: my-python-app_canary
+        image: my-python-app-canary:{{ app_image_tag }}
+        state: started
+        restart_policy: always
+        ports:
+          - "3000:3000"
+        networks:
+          - name: "app_network"
+    
+    - name: Remove old frontend container if exists
+      community.docker.docker_container:
+        name: llm-frontend_canary
+        state: absent
+      ignore_errors: yes
+
+    - name: Remove old frontend image to force rebuild
+      community.docker.docker_image:
+        name: llm-frontend-canary
+        tag: "{{ app_image_tag }}"
+        state: absent
+      ignore_errors: yes
+    
+    - name: Build frontend docker image
+      community.docker.docker_image:
+        name: llm-frontend-canary
+        tag: "{{ app_image_tag }}"
+        source: build
+        build:
+          path: /tmp/app_source_canary_frontend/
+          dockerfile: Dockerfile
+          pull: no
+        state: present
+
+    - name: Start the frontend container
+      community.docker.docker_container:
+        name: llm-frontend_canary
+        image: llm-frontend-canary:{{ app_image_tag }}
+        state: started
+        restart_policy: unless-stopped
+        ports:
+          - "81:80"
+        networks:
+          - name: "app_network"
+        env:
+          backend_api_host: "my-python-app_canary:3000"
+
+- name: Configure router host to shift 10% traffic to Canary
+  hosts: router_host
+  become: yes
+
+  vars:
+    nginx_conf_path: /etc/nginx/sites-available/app.conf
+    stable_ip: "{{ hostvars['vm1-stable'].ansible_host }}"
+    canary_ip: "{{ hostvars['vm2-canary'].ansible_host }}"
+  
+  tasks:
+    - name: Ensure NGINX is installed
+      ansible.builtin.package:
+        name: nginx
+        state: present
+        update_cache: yes
+    
+    - name: 1. Install iptables-persistent package to save firewall rules
+      ansible.builtin.apt:
+        name: iptables-persistent
+        state: present
+        update_cache: yes
+    
+    - name: 2. Open TCP Port 81 for inbound public traffic via iptables
+      ansible.builtin.command: /usr/sbin/iptables -I INPUT -p tcp --dport 81 -j ACCEPT
+      register: iptables_result
+      changed_when: iptables_result.rc != 0
+
+    - name: 3. Save the running iptables rules permanently
+      ansible.builtin.command: netfilter-persistent save
+
+    - name: Set 90/10 traffic split to stable/canary host
+      ansible.builtin.template:
+        src: ./templates/nginx_traffic_split.conf.j2
+        dest: "{{ nginx_conf_path }}"
+        mode: '0644'
+      vars:
+        stable_weight: 90
+        canary_weight: 10
+    
+    - name: Reload nginx to apply configuration
+      ansible.builtin.service:
+        name: nginx
+        state: restarted

@@ -1,0 +1,96 @@
+name: Lint Codebase for Quality Check
+
+on:
+  workflow_call:
+
+jobs:
+  python-lint:
+    name: Lint Python Code
+    runs-on: Global
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 black
+
+      - name: Run flake8
+        run: |
+          cd backend 
+          flake8 . --count --select=E9,F63,F7,F82,F84,F401,W292 --show-source --statistics
+          flake8 . --count --max-complexity=10 --max-line-length=88 --statistics
+
+      - name: Check code formatting with Black
+        run: |
+          cd backend
+          black --check .
+
+  node-lint:
+    name: Lint Node.js Code
+    runs-on: Global
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: |
+            cd frontend
+            npm install
+            npm install eslint@8 --save-dev
+            
+      - name: Run ESLint
+        run: |
+          cd frontend
+          npx eslint . --max-warnings=0
+
+  gitleaks-scan:
+    name: Scan for Secrets with Gitleaks
+    runs-on: Global
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan for secrets with Gitleaks
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/repo \
+            zricethezav/gitleaks:latest detect \
+            --source=/repo \
+            --exit-code 1
+  bandit-scan:
+    name: Scan Python Code for Security Issues with Bandit
+    runs-on: Global
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Bandit
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit
+
+      - name: Run Bandit Security Scan
+        run: |
+          cd backend
+          bandit -r . -ll -iii
+

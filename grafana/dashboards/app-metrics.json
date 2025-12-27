@@ -1,0 +1,153 @@
+{
+  "id": null,
+  "title": "LLM Chat Metrics Dashboard",
+  "tags": ["prometheus", "chat", "openai", "frontend", "backend"],
+  "timezone": "browser",
+  "schemaVersion": 36,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "type": "graph",
+      "title": "Backend API Latency (Avg)",
+      "targets": [
+        {
+          "expr": "rate(api_response_time_seconds_sum[5m]) / rate(api_response_time_seconds_count[5m])",
+          "legendFormat": "avg",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 6 }
+    },
+    {
+      "type": "graph",
+      "title": "OpenAI API Latency (p95)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(openai_latency_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 6 }
+    },
+    {
+      "type": "graph",
+      "title": "Backend Errors",
+      "targets": [
+        {
+          "expr": "increase(backend_errors_total[5m])",
+          "legendFormat": "backend errors",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "OpenAI Tokens Used",
+      "targets": [
+        {
+          "expr": "increase(openai_total_tokens[5m])",
+          "legendFormat": "Total Tokens",
+          "datasource": "Prometheus"
+        },
+        {
+          "expr": "increase(openai_prompt_tokens_total[5m])",
+          "legendFormat": "Prompt Tokens",
+          "datasource": "Prometheus"
+        },
+        {
+          "expr": "increase(openai_completion_tokens_total[5m])",
+          "legendFormat": "Completion Tokens",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 6 }
+    },
+    {
+      "type": "graph",
+      "title": "Estimated OpenAI Cost (USD)",
+      "targets": [
+        {
+          "expr": "increase(openai_total_cost_usd_total[5m])",
+          "legendFormat": "Cost USD",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "Frontend API Response Time (Avg)",
+      "targets": [
+        {
+          "expr": "rate(frontend_api_response_time_seconds_sum[5m]) / rate(frontend_api_response_time_seconds_count[5m])",
+          "legendFormat": "avg",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "Frontend Total Messages",
+      "targets": [
+        {
+          "expr": "increase(frontend_total_messages_total[5m])",
+          "legendFormat": "messages",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "Frontend API Errors",
+      "targets": [
+        {
+          "expr": "increase(frontend_api_errors_total[5m])",
+          "legendFormat": "errors",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "Frontend Average Message Size",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum(rate(frontend_message_size_bytes_bucket[5m])) by (le))",
+          "legendFormat": "median size",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 4 }
+    },
+    {
+      "type": "graph",
+      "title": "HTTP Requests",
+      "targets": [
+        {
+          "expr": "sum by (handler, status, method) (rate(http_requests_total[5m]))",
+          "legendFormat": "{{method}} {{handler}} {{status}}",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 6 }
+    },
+    {
+      "type": "graph",
+      "title": "GC Collections",
+      "targets": [
+        {
+          "expr": "python_gc_collections_total",
+          "legendFormat": "gen {{generation}}",
+          "datasource": "Prometheus"
+        }
+      ],
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 6 }
+    }
+  ]
+}

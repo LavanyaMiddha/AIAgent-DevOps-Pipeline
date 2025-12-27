@@ -1,0 +1,11 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+COPY frontend/package*.json ./
+RUN npm install
+RUN npm install react-scripts --save-dev
+
+COPY frontend/ .
+
+CMD ["npm", "test", "--", "--coverage", "--watchAll=false"]
